@@ -2,11 +2,11 @@
 // @name         MangaDex MDList Cloning Tool
 // @namespace    https://mangadex.org
 // @icon         https://mangadex.org/favicon.ico
-// @version      2.4.2
+// @version      2.5.0
 // @description  MDList Cloning Tool
 // @author       Bartolumiu
 // @match        https://mangadex.org/*
-// @match        https://canary.mangadex.dev/*
+// @match        https://canary.mangadex.org/*
 // @updateURL    https://raw.githubusercontent.com/Bartolumiu/random-tools/refs/heads/main/mangadex/userscripts/MD_list_clone.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bartolumiu/random-tools/refs/heads/main/mangadex/userscripts/MD_list_clone.user.js
 // @grant        none
@@ -84,6 +84,7 @@
     let currentKeydownHandler = null;
     let currentAction = 'clone';
     let importPayload = null;
+    let sourcePreviewCache = null;
     let userOwnedListsCache = [];
 
     // --- Utilities ---
@@ -134,14 +135,15 @@
         const headers = { 'Content-Type': 'application/json' };
         if (token) headers['Authorization'] = `Bearer ${token}`;
 
-        const res = await fetch(`https://api.mangadex.org/list/${listId}`, { headers });
+        const res = await fetch(`https://api.mangadex.org/list/${listId}`, { headers, credentials: 'include' });
         if (!res.ok) throw new Error(`Failed to fetch list. Status: ${res.status}`);
         return await res.json();
     }
 
     async function fetchUserLists(token) {
         const res = await fetch('https://api.mangadex.org/user/list?limit=100', {
-            headers: { 'Authorization': `Bearer ${token}` }
+            headers: { 'Authorization': `Bearer ${token}` },
+            credentials: 'include'
         });
         if (!res.ok) throw new Error('Failed to fetch user lists.');
         const data = await res.json();
@@ -151,6 +153,7 @@
     async function createList(name, visibility, token) {
         const res = await fetch('https://api.mangadex.org/list', {
             method: 'POST',
+            credentials: 'include',
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
             body: JSON.stringify({ name: name, visibility: visibility || 'private' })
         });
@@ -161,6 +164,7 @@
     async function updateList(listId, name, visibility, version, mangaIds, token, retryCount = 0) {
         const res = await fetch(`https://api.mangadex.org/list/${listId}`, {
             method: 'PUT',
+            credentials: 'include',
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
             body: JSON.stringify({ name: name, visibility: visibility, manga: mangaIds, version: version })
         });
@@ -243,6 +247,7 @@
         if (e.key === 'Escape') {
             currentCancelHandler && currentCancelHandler();
         } else if (e.key === 'Enter') {
+            if (e.target?.tagName === 'BUTTON') return;
             e.preventDefault();
             const confirmBtn = document.getElementById('md-dynamic-confirm');
             if (!confirmBtn.disabled) confirmBtn.click();
@@ -274,6 +279,7 @@
 
     function hideModal() {
         document.getElementById('md-dynamic-modal').style.display = 'none';
+        sourcePreviewCache = null;
         cleanListeners();
     }
 
@@ -311,15 +317,54 @@
             titleText.className = '';
             titleText.innerText = currentAction === 'import' ? 'Import MDList' : 'Clone MDList';
 
+            const sourceName = sourcePreviewCache?.name || '';
+            const defaultNewName = `${sourceName}${currentAction === 'import' ? ' (Imported)' : ' (Clone)'}`;
+            const sourceChoiceLabel = currentAction === 'import' ? 'Imported' : 'Source';
+
             const select = createEl('select', { id: 'md-clone-select', className: 'text-color block w-full rounded-md bg-accent outline-1 outline-transparent focus:outline-primary transition-[outline-color] p-3 text-sm cursor-pointer' });
             select.appendChild(createEl('option', { value: 'new' }, '-- Create New List --'));
             userOwnedListsCache.forEach(l => {
                 select.appendChild(createEl('option', { value: l.id }, l.attributes.name));
             });
 
+            const mergeCheckbox = createEl('input', { type: 'checkbox', id: 'md-clone-merge-checkbox', className: 'w-4 h-4 rounded accent-primary cursor-pointer' });
             const mergeLabel = createEl('label', { id: 'md-clone-merge-label', className: 'items-center gap-2 mt-4 cursor-pointer text-sm text-midTone hover:text-color transition-colors select-none', style: 'display: none;' },
-                createEl('input', { type: 'checkbox', id: 'md-clone-merge-checkbox', className: 'w-4 h-4 rounded accent-primary cursor-pointer' }),
+                mergeCheckbox,
                 createEl('span', {}, 'Merge with existing list (Append new titles)')
+            );
+
+            const nameInput = createEl('input', {
+                type: 'text',
+                id: 'md-clone-name-input',
+                autocomplete: 'off',
+                placeholder: 'Enter final list name...',
+                className: 'text-color block w-full rounded-md bg-accent outline-1 outline-transparent focus:outline-primary transition-[outline-color] p-3 text-sm'
+            });
+            nameInput.value = defaultNewName;
+
+            const currentNameBtn = createEl('button', {
+                type: 'button',
+                id: 'md-clone-name-current-btn',
+                className: 'rounded bg-accent border text-midTone hover:text-color transition-colors cursor-pointer',
+                style: 'font-size: 0.75rem; padding: 0.25rem 0.625rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-color: transparent;'
+            });
+
+            const sourceNameBtn = createEl('button', {
+                type: 'button',
+                id: 'md-clone-name-source-btn',
+                className: 'rounded bg-accent border text-midTone hover:text-color transition-colors cursor-pointer',
+                style: 'font-size: 0.75rem; padding: 0.25rem 0.625rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-color: transparent;'
+            });
+
+            const nameChoices = createEl('div', { id: 'md-clone-name-choices', className: 'flex flex-wrap gap-2 mt-2', style: 'display: none;' },
+                currentNameBtn,
+                sourceNameBtn
+            );
+
+            const nameSection = createEl('div', { id: 'md-clone-name-section', className: 'mt-4' },
+                createEl('label', { for: 'md-clone-name-input', className: 'block text-sm font-medium text-midTone', style: 'margin-bottom: 0.375rem;' }, 'Final List Name'),
+                nameInput,
+                nameChoices
             );
 
             const errorDiv = createEl('div', { id: 'md-clone-error', className: 'text-danger hidden font-medium mt-3 whitespace-pre-wrap' });
@@ -328,12 +373,72 @@
                 createEl('div', { className: 'mb-4 text-midTone' }, 'Select a destination list. You can create a new list or append to an existing one.'),
                 createEl('div', { className: 'relative w-full' }, select),
                 mergeLabel,
+                nameSection,
                 errorDiv
             );
 
-            document.getElementById('md-clone-select').addEventListener('change', (e) => {
-                const mergeLabelEl = document.getElementById('md-clone-merge-label');
-                mergeLabelEl.style.display = e.target.value === 'new' ? 'none' : 'flex';
+            let selectedTargetName = '';
+
+            function setChoiceActive(btn, isActive) {
+                if (isActive) {
+                    btn.classList.add('border-primary', 'text-primary');
+                    btn.classList.remove('text-midTone');
+                    btn.style.borderColor = '';
+                } else {
+                    btn.classList.remove('border-primary', 'text-primary');
+                    btn.classList.add('text-midTone');
+                    btn.style.borderColor = 'transparent';
+                }
+            }
+
+            function syncNameChoiceHighlight() {
+                const val = nameInput.value;
+                setChoiceActive(currentNameBtn, Boolean(selectedTargetName) && val === selectedTargetName);
+                setChoiceActive(sourceNameBtn, Boolean(sourceName) && val === sourceName);
+            }
+
+            currentNameBtn.addEventListener('click', () => {
+                nameInput.value = selectedTargetName;
+                syncNameChoiceHighlight();
+                nameInput.focus();
+            });
+
+            sourceNameBtn.addEventListener('click', () => {
+                nameInput.value = sourceName;
+                syncNameChoiceHighlight();
+                nameInput.focus();
+            });
+
+            nameInput.addEventListener('input', syncNameChoiceHighlight);
+
+            select.addEventListener('change', (e) => {
+                const val = e.target.value;
+                if (val === 'new') {
+                    mergeLabel.style.display = 'none';
+                    mergeCheckbox.checked = false;
+                    nameChoices.style.display = 'none';
+                    selectedTargetName = '';
+                    nameInput.value = defaultNewName;
+                } else {
+                    mergeLabel.style.display = 'flex';
+                    const selectedList = userOwnedListsCache.find(l => l.id === val);
+                    selectedTargetName = selectedList ? selectedList.attributes.name : '';
+                    nameInput.value = selectedTargetName;
+
+                    currentNameBtn.textContent = `Current: ${selectedTargetName}`;
+                    currentNameBtn.title = selectedTargetName;
+
+                    if (sourceName && sourceName !== selectedTargetName) {
+                        sourceNameBtn.textContent = `${sourceChoiceLabel}: ${sourceName}`;
+                        sourceNameBtn.title = sourceName;
+                        sourceNameBtn.style.display = 'inline-block';
+                    } else {
+                        sourceNameBtn.style.display = 'none';
+                    }
+
+                    nameChoices.style.display = 'flex';
+                }
+                syncNameChoiceHighlight();
             });
 
             cancelBtn.className = "rounded custom-opacity relative md-btn flex items-center px-3 overflow-hidden accent text";
@@ -345,7 +450,7 @@
             setTimeout(() => document.getElementById('md-clone-select')?.focus(), 100);
 
         } else if (type === 'confirm') {
-            const { targetName, mangaCount, isMerge, diffNew, diffDups } = options;
+            const { targetName, finalName, mangaCount, isMerge, diffNew, diffDups } = options;
 
             if (isMerge) {
                 bgContainer.className = 'bg-background rounded border border-primary';
@@ -357,7 +462,11 @@
                         'You are about to securely ', createEl('b', { className: 'text-primary' }, 'MERGE'), ' the contents of this list into "', createEl('b', { id: 'md-clone-target-name' }, targetName), '".', createEl('br'), createEl('br'),
                         'No existing entries will be deleted.', createEl('br'),
                         '• ', createEl('b', {}, diffNew.toString()), ' new titles will be added.', createEl('br'),
-                        '• ', createEl('b', {}, diffDups.toString()), ' duplicates will be skipped.', createEl('br'), createEl('br'),
+                        '• ', createEl('b', {}, diffDups.toString()), ' duplicates will be skipped.', createEl('br'),
+                        finalName !== targetName
+                            ? createEl('span', {}, '• Final name: ', createEl('b', {}, finalName), ` (renamed from "${targetName}").`, createEl('br'))
+                            : null,
+                        createEl('br'),
                         'The resulting list will contain ', createEl('b', {}, mangaCount.toString()), ' unique titles.', createEl('br'), createEl('br'),
                         'Are you sure you want to proceed?'
                     ),
@@ -377,7 +486,11 @@
                 body.replaceChildren(
                     createEl('div', {},
                         'You are about to ', createEl('b', { className: 'text-danger' }, 'COMPLETELY OVERWRITE'), ' "', createEl('b', { id: 'md-clone-target-name' }, targetName), '".', createEl('br'), createEl('br'),
-                        'All existing entries will be erased and replaced with the ', createEl('b', { id: 'md-clone-manga-count' }, mangaCount.toString()), ' titles from this list.', createEl('br'), createEl('br'),
+                        'All existing entries will be erased and replaced with the ', createEl('b', { id: 'md-clone-manga-count' }, mangaCount.toString()), ' titles from this list.', createEl('br'),
+                        finalName !== targetName
+                            ? createEl('span', {}, createEl('br'), 'The list will be renamed to "', createEl('b', {}, finalName), '".', createEl('br'))
+                            : null,
+                        createEl('br'),
                         'Are you sure you want to permanently delete its old contents?'
                     ),
                     createEl('div', { id: 'md-clone-error', className: 'text-danger hidden font-medium mt-2 whitespace-pre-wrap' })
@@ -422,14 +535,34 @@
         renderModal('loading');
 
         try {
-            userOwnedListsCache = await fetchUserLists(token);
+            if (action === 'clone') {
+                const sourceId = getSourceListId();
+                if (!sourceId) {
+                    hideModal();
+                    showToast('Could not determine source list ID.', 'error');
+                    return;
+                }
+                const [lists, sourceData] = await Promise.all([
+                    fetchUserLists(token),
+                    fetchList(sourceId, token)
+                ]);
+                userOwnedListsCache = lists;
+                sourcePreviewCache = {
+                    name: sourceData.data.attributes.name,
+                    visibility: sourceData.data.attributes.visibility,
+                    manga: sourceData.data.relationships.filter(rel => rel.type === 'manga').map(rel => rel.id)
+                };
+            } else {
+                userOwnedListsCache = await fetchUserLists(token);
+                sourcePreviewCache = importPayload;
+            }
             renderModal('input');
             currentConfirmHandler = handleAction;
             currentCancelHandler = hideModal;
             bindListeners();
         } catch (error) {
             hideModal();
-            showToast('Failed to load your lists.', 'error');
+            showToast('Failed to load list data.', 'error');
         }
     }
 
@@ -453,27 +586,30 @@
         const token = getAuthToken();
         if (!token) return showError('Authentication lost.');
 
-        let sourceName, sourceVisibility, sourceMangaIds;
+        const selectedVal = document.getElementById('md-clone-select')?.value;
+        const isMerge = document.getElementById('md-clone-merge-checkbox')?.checked || false;
+        const customName = document.getElementById('md-clone-name-input')?.value.trim();
+
+        if (!customName) {
+            return showError('List name cannot be empty.');
+        }
+
+        let sourceVisibility, sourceMangaIds;
 
         if (currentAction === 'clone') {
             const sourceId = getSourceListId();
             if (!sourceId) return showError('Could not determine source list ID.');
             try {
                 const sourceData = await fetchList(sourceId, token);
-                sourceName = sourceData.data.attributes.name;
                 sourceVisibility = sourceData.data.attributes.visibility;
                 sourceMangaIds = sourceData.data.relationships.filter(rel => rel.type === 'manga').map(rel => rel.id);
             } catch (error) {
                 return showError(error.message);
             }
         } else if (currentAction === 'import') {
-            sourceName = importPayload.name;
             sourceVisibility = importPayload.visibility || 'private';
             sourceMangaIds = importPayload.manga;
         }
-
-        const selectedVal = document.getElementById('md-clone-select')?.value;
-        const isMerge = document.getElementById('md-clone-merge-checkbox')?.checked || false;
 
         try {
             if (selectedVal !== 'new') {
@@ -491,6 +627,7 @@
                 }
 
                 const tName = targetData.data.attributes.name;
+                const finalName = customName;
                 const tVis = targetData.data.attributes.visibility;
                 const tVer = targetData.data.attributes.version;
 
@@ -506,12 +643,13 @@
                     finalMangaIds = sourceMangaIds;
                 }
 
-                if (isPayloadTooLarge(tName, tVis, tVer, finalMangaIds)) {
+                if (isPayloadTooLarge(finalName, tVis, tVer, finalMangaIds)) {
                     return showError("The resulting list exceeds MangaDex's 8KB payload limit.\nPlease select another list or create a new one.");
                 }
 
                 const confirmAction = await askConfirmation({
                     targetName: tName,
+                    finalName: finalName,
                     mangaCount: finalMangaIds.length,
                     isMerge: isMerge,
                     diffNew: diffNew,
@@ -523,14 +661,14 @@
                 document.getElementById('md-dynamic-confirm-text').innerText = 'Saving...';
                 document.getElementById('md-dynamic-confirm').disabled = true;
 
-                await updateList(targetId, tName, tVis, tVer, finalMangaIds, token);
+                await updateList(targetId, finalName, tVis, tVer, finalMangaIds, token);
 
                 hideModal();
                 showToast(`List successfully ${isMerge ? 'merged' : 'overwritten'}!`, 'success');
                 setTimeout(() => window.location.href = `/list/${targetId}`, 1500);
 
             } else {
-                const newName = `${sourceName}${currentAction === 'import' ? ' (Imported)' : ' (Clone)'}`;
+                const newName = customName;
                 if (isPayloadTooLarge(newName, sourceVisibility, 1, sourceMangaIds)) {
                     return showError("The source list exceeds MangaDex's 8KB payload limit.\nPlease select fewer items.");
                 }
@@ -547,8 +685,9 @@
             }
 
         } catch (error) {
-            const isConfirming = document.getElementById('md-dynamic-title').innerText.includes('Confirmation') || document.getElementById('md-dynamic-title').innerText.includes('Check');
-            showError(error.message, isConfirming ? 'Yes' : 'Continue');
+            const confirmTitle = document.getElementById('md-dynamic-title').innerText;
+            const defaultBtnText = confirmTitle.includes('Confirmation') ? 'Merge List' : (confirmTitle.includes('Check') ? 'Yes' : 'Continue');
+            showError(error.message, defaultBtnText);
         }
     }
 
